@@ -10,4 +10,12 @@ for loc_id in tc.locations:
     )
     print(r.status_code, r.headers.get("Content-Type"))
     print(r.text)
+
+    tc.locations[loc_id].get_panel_meta_data()
+
+
+print(tc)
+
 tc.log_out()
+
+
