@@ -1470,6 +1470,10 @@ REST_RESULT_VALIDATE_USER_LOCATIONS = {"IsDuplicate": True}
 
 REST_RESULT_CLEAR_BYPASS = {"ResultCode": 0, "ResultData": "Success"}
 
+# verbatim response (HTTP 200) from garageDoors for a logged-in account without garage doors,
+# with WifiGaragedoorSupported=0 and no DeviceClassID == 3 device
+REST_RESULT_GARAGE_DOORS_NONE = {"ResultCode": 5006, "ResultData": "InvalidUserNameOrPassword"}
+
 # sanitized from https://github.com/craigjmidwinter/total-connect-client/issues/213
 # note the snake_case field names, unlike almost every other response in this file
 REST_RESULT_GARAGE_DOORS = {

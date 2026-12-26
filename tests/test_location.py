@@ -11,9 +11,11 @@ from const import (
     PANEL_STATUS_ARMED_AWAY,
     PANEL_STATUS_DISARMED,
     RESPONSE_DISARM_SUCCESS,
+    RESPONSE_FEATURE_NOT_SUPPORTED,
     RESPONSE_UNKNOWN,
     REST_RESULT_FULL_STATUS,
     REST_RESULT_GARAGE_DOORS,
+    REST_RESULT_GARAGE_DOORS_NONE,
     REST_RESULT_PARTITIONS_CONFIG,
     REST_RESULT_PARTITIONS_ZONES,
     REST_RESULT_SECURITY_SYNCHRONIZE,
@@ -21,11 +23,12 @@ from const import (
     REST_RESULT_VALIDATE_USER_LOCATIONS,
     panel_with_status,
 )
-from pytest import raises
+from pytest import mark, raises
 
 from total_connect_client.client import ArmingHelper
 from total_connect_client.const import ArmingState, ArmType, _ResultCode, make_http_endpoint
 from total_connect_client.exceptions import (
+    BadResultCodeError,
     FailedToBypassZone,
     FeatureNotSupportedError,
     PartialResponseError,
@@ -39,6 +42,7 @@ from total_connect_client.zone import TotalConnectZone, ZoneStatus
 
 RESULT_LOCATION = REST_RESULT_SESSION_DETAILS["SessionDetailsResult"]["Locations"][0]
 result_num_zones = len(REST_RESULT_PARTITIONS_ZONES["ZoneStatus"]["Zones"])
+GARAGE_DOORS_ENDPOINT = make_http_endpoint(f"api/v1/locations/{LOCATION_ID}/garageDoors")
 
 # RESULT_LOCATION has WifiGaragedoorSupported=0 and no DeviceClassID == 3 device --
 # i.e. neither garage door discovery signal. These two variants each add one signal.
@@ -591,7 +595,9 @@ def test_get_garage_doors_requests_when_automation_device_present():
 
 def test_get_garage_doors_handles_empty_list_without_raising():
     """An account with the discovery signal but zero actual garage doors leaves
-    garage_doors empty rather than raising, unlike the zones case."""
+    garage_doors empty rather than raising, unlike the zones case.
+
+    This response is synthetic, not captured from a real account."""
     client = Mock()
     client.raise_for_resultcode.return_value = None
     client.http_request.return_value = {
@@ -604,6 +610,115 @@ def test_get_garage_doors_handles_empty_list_without_raising():
     location.get_garage_doors()
 
     assert len(location.garage_doors) == 0
+
+
+def _garage_flag_location():
+    """Return a location, with details loaded, that passes the garage door signal check."""
+    location = create_http_client().locations[LOCATION_ID]
+    location._module_flags["WifiGaragedoorSupported"] = "1"
+    return location
+
+
+def test_get_garage_doors_skips_request_when_flag_is_missing():
+    """An account whose module flags don't mention garage doors makes no request."""
+    client = Mock()
+    location = TotalConnectLocation(RESULT_LOCATION, client)
+    del location._module_flags["WifiGaragedoorSupported"]
+    location.get_garage_doors()
+    client.http_request.assert_not_called()
+
+
+@mark.parametrize("response", [REST_RESULT_GARAGE_DOORS_NONE, RESPONSE_FEATURE_NOT_SUPPORTED])
+def test_get_garage_doors_unavailable_logs_once_when_polled(response, caplog):
+    """When the server says garage doors are unavailable, repeated polling makes one
+    request per call, never raises, and logs a single warning."""
+    location = _garage_flag_location()
+
+    with requests_mock.Mocker() as rm:
+        rm.get(GARAGE_DOORS_ENDPOINT, json=response)
+        for _ in range(3):
+            location.get_garage_doors()
+        assert rm.call_count == 3
+
+    assert location.garage_doors == {}
+    assert caplog.text.count("no garage doors are available") == 1
+
+
+@mark.parametrize(
+    ("response", "expected"),
+    [
+        (REST_RESULT_GARAGE_DOORS_NONE, BadResultCodeError),
+        (RESPONSE_FEATURE_NOT_SUPPORTED, FeatureNotSupportedError),
+    ],
+)
+def test_get_garage_doors_raises_if_known_doors_become_unavailable(response, expected):
+    """Once doors are known, the same responses raise instead of silently leaving
+    their last known state in place."""
+    location = _garage_flag_location()
+
+    with requests_mock.Mocker() as rm:
+        rm.get(GARAGE_DOORS_ENDPOINT, [{"json": REST_RESULT_GARAGE_DOORS}, {"json": response}])
+        location.get_garage_doors()
+        assert len(location.garage_doors) == 2
+        with raises(expected):
+            location.get_garage_doors()
+
+
+@mark.parametrize(
+    "section",
+    [{}, {"Wifigaragedoors": None}, {"Wifigaragedoors": {"garageDoors": None}}],
+)
+def test_get_garage_doors_handles_null_or_missing_section(section):
+    """A success response with no usable garage door section means no doors."""
+    location = _garage_flag_location()
+
+    with requests_mock.Mocker() as rm:
+        rm.get(GARAGE_DOORS_ENDPOINT, json={**section, "ResultCode": 0})
+        location.get_garage_doors()
+
+    assert location.garage_doors == {}
+
+
+def test_get_garage_doors_missing_door_id_raises_total_connect_error():
+    """A door without an id raises this library's error, not a bare KeyError."""
+    result = copy.deepcopy(REST_RESULT_GARAGE_DOORS)
+    del result["Wifigaragedoors"]["garageDoors"][0]["id"]
+    location = _garage_flag_location()
+
+    with requests_mock.Mocker() as rm:
+        rm.get(GARAGE_DOORS_ENDPOINT, json=result)
+        with raises(TotalConnectError):
+            location.get_garage_doors()
+
+
+def test_get_garage_doors_failure_does_not_affect_alarm():
+    """A garage door failure leaves the alarm's state alone, and the next panel
+    update works without logging in again."""
+    location = _garage_flag_location()
+    zones = dict(location.zones)
+    partitions = dict(location.partitions)
+    assert zones
+    assert partitions
+    assert location.arming_state == ArmingState.DISARMED
+
+    # Only these two endpoints are mocked, so any attempt to log in again would fail.
+    with requests_mock.Mocker() as rm:
+        rm.get(GARAGE_DOORS_ENDPOINT, json=RESPONSE_UNKNOWN)
+        rm.get(
+            make_http_endpoint(f"api/v3/locations/{LOCATION_ID}/partitions/fullStatus"),
+            json=PANEL_STATUS_ARMED_AWAY,
+        )
+        with raises(BadResultCodeError):
+            location.get_garage_doors()
+
+        assert location.zones == zones
+        assert location.partitions == partitions
+        assert location.arming_state == ArmingState.DISARMED
+        assert location.parent.is_logged_in()
+
+        location.get_panel_meta_data()
+        assert location.arming_state == ArmingState.ARMED_AWAY
+        assert rm.call_count == 2
 
 
 def test_get_garage_doors_unknown_state_logs_warning_and_parses_as_unknown(caplog):

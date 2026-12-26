@@ -46,6 +46,7 @@ class TotalConnectLocation:
         self._partition_list: list[int] = []
         self.zones: dict[int, TotalConnectZone] = {}
         self.garage_doors: dict[str, TotalConnectGarageDoor] = {}
+        self._garage_doors_unavailable_reported: bool = False
         self.usercode: str = DEFAULT_USERCODE
         self.auto_bypass_low_battery: bool = False
         self._sync_job_id: str | None = None
@@ -131,6 +132,10 @@ class TotalConnectLocation:
         discovery is attempted if either is present: the location's
         WifiGaragedoorSupported module flag, or an Automation
         (DeviceClassID == 3) device.
+
+        If the server says garage doors are unavailable, log it once and
+        return.  If doors were found earlier, raise instead of silently
+        leaving their last known state in place.
         """
         has_automation_device = any(d.class_id == 3 for d in self.devices.values())
         if self._module_flags.get("WifiGaragedoorSupported") != "1" and not has_automation_device:
@@ -140,14 +145,17 @@ class TotalConnectLocation:
             endpoint=make_http_endpoint(f"api/v1/locations/{self.location_id}/garageDoors"),
             method="GET",
         )
-        try:
-            self.parent.raise_for_resultcode(result)
-            self._update_garage_doors(result)
-        except FeatureNotSupportedError:
-            LOGGER.warning(
-                "getting garage door status is a feature not supported by "
-                "your Total Connect account or hardware"
-            )
+        if not self.garage_doors and _ResultCode.from_response(result) in (
+            _ResultCode.INVALID_GARAGE_DOOR_CREDENTIALS,
+            _ResultCode.FEATURE_NOT_SUPPORTED,
+        ):
+            if not self._garage_doors_unavailable_reported:
+                LOGGER.warning("no garage doors are available from your Total Connect account")
+                self._garage_doors_unavailable_reported = True
+            return
+
+        self.parent.raise_for_resultcode(result)
+        self._update_garage_doors(result)
 
     def get_partition_details(self) -> None:
         """Get partition details for this location."""
@@ -482,12 +490,13 @@ class TotalConnectLocation:
         doors = (result.get("Wifigaragedoors") or {}).get("garageDoors") or []
 
         for doordata in doors:
-            door_id = doordata["id"]
-            door = self.garage_doors.get(door_id)
+            door = self.garage_doors.get(doordata.get("id"))
             if door:
                 door._update(doordata)
             else:
-                self.garage_doors[door_id] = TotalConnectGarageDoor(doordata)
+                # raises TotalConnectError if there is no id
+                door = TotalConnectGarageDoor(doordata)
+                self.garage_doors[door.door_id] = door
 
     def sync_panel(self) -> None:
         """Syncronize the panel with the TotalConnect server."""

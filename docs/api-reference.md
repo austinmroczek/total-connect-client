@@ -199,7 +199,7 @@ never construct one yourself; you get instances from `client.locations`.
 | `get_panel_meta_data` | `() -> None` | Updates `arming_state`, `ac_loss`, `low_battery`, `cover_tampered`, `last_updated_timestamp_ticks`, `configuration_sequence_number`, and every partition's/zone's status, in place. | `PartialResponseError` if the response is missing `PanelStatus` or `ArmingState`; `TotalConnectError` if `ArmingState` has a value not in the `ArmingState` enum; any exception `raise_for_resultcode` can raise (see [Exceptions](#exceptions)). |
 | `get_zone_details` | `() -> None` | Populates `zones` with full per-zone metadata (battery, signal, serial number, etc.) beyond what `get_panel_meta_data` provides. | Catches `FeatureNotSupportedError` internally and only logs a warning — some accounts/hardware don't support this call, and that is not treated as fatal. Other `raise_for_resultcode` exceptions propagate. |
 | `get_partition_details` | `() -> None` | Populates `partitions`. | `PartialResponseError` if the response has no `Partitions` section; `TotalConnectError` (re-raised after logging) on any other `raise_for_resultcode` failure. |
-| `get_garage_doors` | `() -> None` | Populates `garage_doors` with myQ garage door status (state, online, battery, etc.), if the account appears to support it. | Catches `FeatureNotSupportedError` internally and only logs a warning, same as `get_zone_details`. |
+| `get_garage_doors` | `() -> None` | Populates `garage_doors` with myQ garage door status (state, online, battery, etc.), if the account appears to support it. | `TotalConnectError` if a door has no ID; any exception `raise_for_resultcode` can raise, except that `5006` and `-120` are only logged while no doors are known (see below). |
 
 ```python
 location.get_partition_details()
@@ -218,6 +218,12 @@ discovery; when both are absent, the call is a no-op (no HTTP request,
 `garage_doors` stays empty). Neither the constructor nor `load_details()`
 calls it, so call it yourself to populate `garage_doors`, and again whenever
 you want fresh status.
+
+If the server answers `5006` (`InvalidUserNameOrPassword`), which it does for
+an account without garage doors, or `-120` (feature not supported), the call
+leaves `garage_doors` empty and logs one warning per location, however often
+you poll. If doors were already found, it raises `BadResultCodeError` or
+`FeatureNotSupportedError` instead, because their stored state may be stale.
 
 ### Arming and disarming
 
