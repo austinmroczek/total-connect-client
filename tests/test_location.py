@@ -14,6 +14,7 @@ from const import (
     RESPONSE_UNKNOWN,
     REST_RESULT_FULL_STATUS,
     REST_RESULT_GARAGE_DOORS,
+    REST_RESULT_GARAGE_DOORS_NONE,
     REST_RESULT_PARTITIONS_CONFIG,
     REST_RESULT_PARTITIONS_ZONES,
     REST_RESULT_SECURITY_SYNCHRONIZE,
@@ -26,6 +27,7 @@ from pytest import raises
 from total_connect_client.client import ArmingHelper
 from total_connect_client.const import ArmingState, ArmType, _ResultCode, make_http_endpoint
 from total_connect_client.exceptions import (
+    BadResultCodeError,
     FailedToBypassZone,
     FeatureNotSupportedError,
     PartialResponseError,
@@ -591,7 +593,9 @@ def test_get_garage_doors_requests_when_automation_device_present():
 
 def test_get_garage_doors_handles_empty_list_without_raising():
     """An account with the discovery signal but zero actual garage doors leaves
-    garage_doors empty rather than raising, unlike the zones case."""
+    garage_doors empty rather than raising, unlike the zones case.
+
+    This response is synthetic, not captured from a real account."""
     client = Mock()
     client.raise_for_resultcode.return_value = None
     client.http_request.return_value = {
@@ -604,6 +608,43 @@ def test_get_garage_doors_handles_empty_list_without_raising():
     location.get_garage_doors()
 
     assert len(location.garage_doors) == 0
+
+
+def test_get_garage_doors_handles_account_without_garage_doors(caplog):
+    """The real response for an account without garage doors logs a warning and
+    leaves garage_doors empty, without retrying or raising an authentication error."""
+    client = create_http_client()
+    location = client.locations[LOCATION_ID]
+    location._module_flags["WifiGaragedoorSupported"] = "1"
+
+    with requests_mock.Mocker() as rm:
+        rm.get(
+            make_http_endpoint(f"api/v1/locations/{LOCATION_ID}/garageDoors"),
+            json=REST_RESULT_GARAGE_DOORS_NONE,
+        )
+        location.get_garage_doors()
+        assert rm.call_count == 1
+
+    assert location.garage_doors == {}
+    assert "no garage doors are available" in caplog.text
+
+
+def test_get_garage_doors_raises_if_known_doors_become_unavailable():
+    """Once doors are known, the same response raises instead of silently leaving
+    their last known state in place."""
+    client = create_http_client()
+    location = client.locations[LOCATION_ID]
+    location._module_flags["WifiGaragedoorSupported"] = "1"
+
+    with requests_mock.Mocker() as rm:
+        rm.get(
+            make_http_endpoint(f"api/v1/locations/{LOCATION_ID}/garageDoors"),
+            [{"json": REST_RESULT_GARAGE_DOORS}, {"json": REST_RESULT_GARAGE_DOORS_NONE}],
+        )
+        location.get_garage_doors()
+        assert len(location.garage_doors) == 2
+        with raises(BadResultCodeError):
+            location.get_garage_doors()
 
 
 def test_get_garage_doors_unknown_state_logs_warning_and_parses_as_unknown(caplog):

@@ -219,6 +219,11 @@ discovery; when both are absent, the call is a no-op (no HTTP request,
 calls it, so call it yourself to populate `garage_doors`, and again whenever
 you want fresh status.
 
+If the server answers `5006` (`InvalidUserNameOrPassword`), which it does for
+an account without garage doors, the call logs a warning and leaves
+`garage_doors` empty. If doors were already found, it raises
+`BadResultCodeError` instead, because their stored state may be stale.
+
 ### Arming and disarming
 
 ```python

@@ -34,6 +34,7 @@ except BadResultCodeError as err:
 
 ResultCode | ResultData | Notes
 ------------ | - | - 
+5006 | InvalidUserNameOrPassword | From `garageDoors` on an account without garage doors, while logged in with valid Total Connect credentials. Possibly refers to a missing myQ login (unconfirmed). [#213](https://github.com/craigjmidwinter/total-connect-client/issues/213)
 4500 | ARM_SUCCESS |
 4500 | DISARM_SUCCESS | 
 4500 | SESSION_INITIATED | Session Initiated. Poll for command state update.

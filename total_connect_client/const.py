@@ -197,6 +197,13 @@ class _ResultCode(Enum):
     INVALID_SESSION = -102
     AUTHENTICATION_FAILED = -100
     CONNECTION_ERROR = 4101
+
+    # Returned by the garageDoors endpoint, with a valid Total Connect session,
+    # for an account without garage doors.  The server calls it
+    # "InvalidUserNameOrPassword", but it does not mean the
+    # Total Connect credentials are bad, so do not map it to AuthenticationError.
+    INVALID_GARAGE_DOOR_CREDENTIALS = 5006
+
     ACCOUNT_LOCKED = -123
 
 

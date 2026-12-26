@@ -140,6 +140,15 @@ class TotalConnectLocation:
             endpoint=make_http_endpoint(f"api/v1/locations/{self.location_id}/garageDoors"),
             method="GET",
         )
+        # If doors were found earlier, fall through and raise rather than
+        # silently leave their last known state in place.
+        if (
+            _ResultCode.from_response(result) == _ResultCode.INVALID_GARAGE_DOOR_CREDENTIALS
+            and not self.garage_doors
+        ):
+            LOGGER.warning("no garage doors are available from your Total Connect account")
+            return
+
         try:
             self.parent.raise_for_resultcode(result)
             self._update_garage_doors(result)
